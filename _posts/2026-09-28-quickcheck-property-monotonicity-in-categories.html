@@ -1,0 +1,363 @@
+---
+layout: post
+title: "QuickCheck property: Monotonicity in categories"
+description: "Trouble with exhausted test cases."
+date: 2026-09-28 13:52 UTC
+tags: [Haskell, Property-based Testing]
+image: "/content/binary/constructive-isolation-of-single-element.png"
+image_alt: "Union of a set and a singleton set into a set with the element from the singleton set naturally isolated."
+---
+{% include JB/setup %}
+
+<div id="post">
+    <p>
+        <em>{{ page.description }}</em>
+    </p>
+    <p>
+        This article is one of a series on <a href="">finding properties for a budgeting kata</a>. I expect you to have read the previous articles in the series.
+    </p>
+    <p>
+        In this article, I go back to respecting the <a href="https://blog.cleancoder.com/uncle-bob/2013/05/27/TheTransformationPriorityPremise.html">transformation priority premise</a> (TPP), but on the other hand, it turns out that the property I'd like to have is impractical. Some flailing ensues.
+    </p>
+    <p>
+        The code is <a href="">available on GitHub</a>, in the commits <code>0ebedfb</code>, <code>d6a35a6</code>, <code>6bcc9c3</code>, and <code>9fdf874</code>.
+    </p>
+    <h3 id="75d27aa9e9b84f15b29eb574a0d55793">
+        Monotonicity in categories <a href="#75d27aa9e9b84f15b29eb574a0d55793">#</a>
+    </h3>
+    <p>
+        In the spirit of the TPP, I wanted to target the <code>all</code> expression in the implementation of <code>canAfford</code>, as it so far looked. Checking all categories is too restrictive. Perhaps I could flip it to <code>any</code>.
+    </p>
+    <p>
+        The property I had in mind is analogous to <a href="">the previous property</a>, but instead of <a href="https://en.wikipedia.org/wiki/Monotonic_function">monotonicity</a> in items, I intended to express a property about adding more categories to a budget.
+    </p>
+    <p>
+        An example may be useful. Imagine that you have this budget:
+    </p>
+    <p>
+        <pre>budget&nbsp;=&nbsp;Budget&nbsp;4&nbsp;$&nbsp;Map.fromList&nbsp;[(<span style="color:#a31515;">&#39;a&#39;</span>,&nbsp;2),&nbsp;(<span style="color:#a31515;">&#39;b&#39;</span>,&nbsp;2)]</pre>
+    </p>
+    <p>
+        Imagine, as well, that you have this bill:
+    </p>
+    <p>
+        <pre>bill&nbsp;=&nbsp;[Item&nbsp;2&nbsp;1&nbsp;$&nbsp;Set.fromList&nbsp;[<span style="color:#a31515;">&#39;a&#39;</span>,&nbsp;<span style="color:#a31515;">&#39;c&#39;</span>],&nbsp;Item&nbsp;2&nbsp;1&nbsp;$&nbsp;Set.fromList&nbsp;[<span style="color:#a31515;">&#39;b&#39;</span>,&nbsp;<span style="color:#a31515;">&#39;c&#39;</span>]]</pre>
+    </p>
+    <p>
+        Given that <code>budget</code>, this <code>bill</code> is affordable, because you can charge the first item to the 'a' category, and the second item to the 'b' category. Since this distribution is valid, and <code>canAfford</code> must return <code>True</code> if just one such distribution can be found, we can't possibly add another category to make it invalid. For example, adding a low 'c' category to the budget doesn't change the affordability of the <code>bill</code>.
+    </p>
+    <p>
+        <pre>budget&nbsp;=&nbsp;Budget&nbsp;4&nbsp;$&nbsp;Map.fromList&nbsp;[(<span style="color:#a31515;">&#39;a&#39;</span>,&nbsp;2),&nbsp;(<span style="color:#a31515;">&#39;b&#39;</span>,&nbsp;2),&nbsp;(<span style="color:#a31515;">&#39;c&#39;</span>,&nbsp;1)]</pre>
+    </p>
+    <p>
+        You could, on the other hand, start out with this budget:
+    </p>
+    <p>
+        <pre>budget&nbsp;=&nbsp;Budget&nbsp;4&nbsp;$&nbsp;Map.fromList&nbsp;[(<span style="color:#a31515;">&#39;c&#39;</span>,&nbsp;1)]</pre>
+    </p>
+    <p>
+        With that <code>budget</code> the <code>bill</code> is unaffordable. If you then add only the 'a' category, it remains unaffordable:
+    </p>
+    <p>
+        <pre>budget&nbsp;=&nbsp;Budget&nbsp;4&nbsp;$&nbsp;Map.fromList&nbsp;[(<span style="color:#a31515;">&#39;a&#39;</span>,&nbsp;2),&nbsp;(<span style="color:#a31515;">&#39;c&#39;</span>,&nbsp;1)]</pre>
+    </p>
+    <p>
+        Only when you also add 'b', as above, the bill becomes affordable. This suggests a graph similar to the graph in the <a href="">previous article</a>.
+    </p>
+    <p>
+        <img src="/content/binary/budget-monotonicity-in-categories.png" alt="Graph with categories on the horizontal axis and nought and one on the vertical. A step function starts at nought, but after four categories jumps to one and stays there to the right of four categories." width="600">
+    </p>
+    <p>
+        There is, however, no guarantee that a jump like the one illustrated ever takes place. Consider the example <code>bill</code> above. We may be 'unlucky' and add both 'a' and 'b' limits of <em>1</em>, in which case we can never make the bill affordable. In such a case, the function graph would start and remain forever at nought.
+    </p>
+    <p>
+        Another detail that makes this property more complicated is that we must assume that the horizontal axis starts at a budget where all items are already assigned to some category. Otherwise, if we start with the above <code>bill</code>, a budget without categories, or perhaps with only categories 'f', 'u', and 'r', would make the bill affordable.
+    </p>
+    <p>
+        In other words, this monotonicity property comes with complicated preconditions.
+    </p>
+    <h3 id="a191b8d673254b97b215b274a13e5da5">
+        A small universe of categories <a href="#a191b8d673254b97b215b274a13e5da5">#</a>
+    </h3>
+    <p>
+        At first, I thought that if I asked <a href="https://hackage.haskell.org/package/QuickCheck">QuickCheck</a> to pick category identifiers from a small set, it would be more likely that the test data generator would pick the 'right' combination of categories and items. Ultimately, this turned out not to be the case, but nonetheless, I added this test-specific data type:
+    </p>
+    <p>
+        <pre><span style="color:green;">--&nbsp;A&nbsp;type&nbsp;to&nbsp;define&nbsp;a&nbsp;small,&nbsp;closed&nbsp;universe&nbsp;of&nbsp;categories&nbsp;for&nbsp;testing.
+</span><span style="color:blue;">data</span>&nbsp;Cat10&nbsp;=
+&nbsp;&nbsp;C0&nbsp;|&nbsp;C1&nbsp;|&nbsp;C2&nbsp;|&nbsp;C3&nbsp;|&nbsp;C4&nbsp;|&nbsp;C5&nbsp;|&nbsp;C6&nbsp;|&nbsp;C7&nbsp;|&nbsp;C8&nbsp;|&nbsp;C9
+&nbsp;&nbsp;<span style="color:blue;">deriving</span>&nbsp;(<span style="color:#2b91af;">Show</span>,&nbsp;<span style="color:#2b91af;">Eq</span>,&nbsp;<span style="color:#2b91af;">Ord</span>,&nbsp;<span style="color:#2b91af;">Enum</span>,&nbsp;<span style="color:#2b91af;">Bounded</span>)
+ 
+<span style="color:blue;">instance</span>&nbsp;<span style="color:blue;">Arbitrary</span>&nbsp;<span style="color:blue;">Cat10</span>&nbsp;<span style="color:blue;">where</span>
+&nbsp;&nbsp;arbitrary&nbsp;=&nbsp;chooseEnum&nbsp;(<span style="color:blue;">minBound</span>,&nbsp;<span style="color:blue;">maxBound</span>)
+&nbsp;&nbsp;shrink&nbsp;=&nbsp;shrinkBoundedEnum</pre>
+    </p>
+    <p>
+        The idea was that by making the type contain only ten possible values, this would increase the chance that some category identifiers would be reused across items, or between bills and budgets.
+    </p>
+    <h3 id="68153965cc9944c585f4a2434681014a">
+        First attempt <a href="#68153965cc9944c585f4a2434681014a">#</a>
+    </h3>
+    <p>
+        My first attempt at getting all the preconditions right and finding a good counterexample was this:
+    </p>
+    <p>
+        <pre>testProperty&nbsp;<span style="color:#a31515;">&quot;Monotonocity:&nbsp;Adding&nbsp;category&nbsp;to&nbsp;affordable&nbsp;bill&nbsp;never&nbsp;makes&nbsp;it&nbsp;unaffordable&quot;</span>&nbsp;$&nbsp;\
+&nbsp;&nbsp;(Positive&nbsp;totLim)
+&nbsp;&nbsp;(<span style="color:blue;">fmap</span>&nbsp;getPositive&nbsp;.&nbsp;Map.fromList&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;cls)
+&nbsp;&nbsp;(<span style="color:blue;">fmap</span>&nbsp;getItem&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;bill&nbsp;::&nbsp;Bill&nbsp;Cat10)
+&nbsp;&nbsp;newCat
+&nbsp;&nbsp;(Positive&nbsp;lim)&nbsp;-&gt;
+&nbsp;&nbsp;withMaxSuccess&nbsp;10_000&nbsp;$
+&nbsp;&nbsp;<span style="color:green;">--&nbsp;Filter&nbsp;out&nbsp;the&nbsp;case&nbsp;where&nbsp;the&nbsp;new&nbsp;category&nbsp;is&nbsp;already&nbsp;present&nbsp;in&nbsp;the
+</span>&nbsp;&nbsp;<span style="color:green;">--&nbsp;budget,&nbsp;since&nbsp;that&nbsp;would&nbsp;not&nbsp;be&nbsp;a&nbsp;valid&nbsp;test&nbsp;of&nbsp;adding&nbsp;a&nbsp;NEW&nbsp;limit:
+</span>&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;(Map.member&nbsp;newCat&nbsp;cls)&nbsp;==&gt;
+&nbsp;&nbsp;<span style="color:blue;">let</span>&nbsp;budget&nbsp;=&nbsp;Budget&nbsp;totLim&nbsp;cls
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;Only&nbsp;keep&nbsp;those&nbsp;items&nbsp;that&nbsp;are&nbsp;already&nbsp;covered&nbsp;by&nbsp;the&nbsp;existing
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;budget&nbsp;categories.&nbsp;If&nbsp;these&nbsp;are&nbsp;already&nbsp;affordable,&nbsp;then&nbsp;adding&nbsp;a
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;new&nbsp;category&nbsp;limit&nbsp;should&nbsp;not&nbsp;make&nbsp;them&nbsp;unaffordable:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;existingCats&nbsp;=&nbsp;Set.fromList&nbsp;$&nbsp;Map.keys&nbsp;(categoryLimits&nbsp;budget)
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;isAlreadyCovered&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;.&nbsp;Set.<span style="color:blue;">null</span>&nbsp;.&nbsp;Set.intersection&nbsp;existingCats&nbsp;.&nbsp;itemCategories
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bill&#39;&nbsp;=&nbsp;<span style="color:blue;">filter</span>&nbsp;isAlreadyCovered&nbsp;bill
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;Now&nbsp;add&nbsp;the&nbsp;new&nbsp;category&nbsp;limit&nbsp;to&nbsp;the&nbsp;budget:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget&#39;&nbsp;=&nbsp;budget
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{&nbsp;categoryLimits&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Map.insert&nbsp;newCat&nbsp;lim&nbsp;(categoryLimits&nbsp;budget)&nbsp;}
+ 
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;actual&nbsp;=&nbsp;canAfford&nbsp;budget&#39;&nbsp;bill&#39;
+ 
+&nbsp;&nbsp;<span style="color:blue;">in</span>&nbsp;<span style="color:green;">--&nbsp;cover&nbsp;90&nbsp;(canAfford&nbsp;budget&nbsp;bill&#39;)&nbsp;&quot;Original&nbsp;budget&nbsp;affordable&quot;&nbsp;$
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;cover&nbsp;90&nbsp;(not&nbsp;$&nbsp;null&nbsp;bill&#39;)&nbsp;&quot;Bill&nbsp;has&nbsp;items&quot;&nbsp;$
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;cover&nbsp;90&nbsp;(any&nbsp;(\i&nbsp;-&gt;&nbsp;Set.size&nbsp;(itemCategories&nbsp;i)&nbsp;&gt;&nbsp;1)&nbsp;bill&#39;)
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;&nbsp;&nbsp;&quot;Items&nbsp;have&nbsp;more&nbsp;than&nbsp;one&nbsp;category&quot;&nbsp;$
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;checkCoverage&nbsp;$</span>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;budget:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;budget&#39;)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;bill:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;bill&#39;)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;(canAfford&nbsp;budget&nbsp;bill&#39;)&nbsp;||&nbsp;actual</pre>
+    </p>
+    <p>
+        As is usual in this article series, I use <a href="/2018/05/14/project-arbitraries-with-view-patterns">view patterns to pull the generated values out of their wrappers</a>. The entire type for the lambda expression (everything after <code>$&nbsp;\</code> ) is
+    </p>
+    <p>
+        <pre><span style="color:blue;">Positive</span>&nbsp;<span style="color:#2b91af;">Int</span>
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">NonEmptyList</span>&nbsp;(<span style="color:blue;">Cat10</span>,&nbsp;<span style="color:blue;">Positive</span>&nbsp;<span style="color:#2b91af;">Int</span>)
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">NonEmptyList</span>&nbsp;(<span style="color:blue;">AnyItem</span>&nbsp;<span style="color:blue;">Cat10</span>)
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">Cat10</span>
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">Positive</span>&nbsp;<span style="color:#2b91af;">Int</span>
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">Property</span></pre>
+    </p>
+    <p>
+        Other characteristics are the desperate(?) use of <code>withMaxSuccess 10_000</code>, <a href="http://butunclebob.com/ArticleS.TimOttinger.ApologizeIncode">code comments</a>, and <a href="https://www.bitnative.com/2012/10/22/kill-the-zombies-in-your-code/">Zombie Code</a>. Signs of things not going great.
+    </p>
+    <p>
+        I'm not going to spend too much time walking through this property line by line. Together with the introduction to this article, the comments do a decent job of explaining what's going on.
+    </p>
+    <p>
+        A more serious problem with the property is that it requires many attempts before finding a counterexample. Typically over a thousand test cases, and I have once observed it go through all 10,000 without finding any problems.
+    </p>
+    <h3 id="2139ffddc9c54b748598083a84edd49e">
+        Second attempt <a href="#2139ffddc9c54b748598083a84edd49e">#</a>
+    </h3>
+    <p>
+        It turned out that one problem with the above test was that, after all, <code>Cat10</code> is too small a universe. As the QuickCheck <code>size</code> parameter grows, the generated values do, too. This particularly means that <code>cls</code> becomes larger and larger. As it grows larger than, say, ten values, the risk increases that <code>cls</code> contains all ten values. This again means that the predicate <code><span style="color:blue;">not</span>&nbsp;(Map.member&nbsp;newCat&nbsp;cls)</code> for the <a href="https://hackage-content.haskell.org/package/QuickCheck/docs/Test-QuickCheck.html#v:-61--61--62-">implication operator</a> <code>==&gt;</code> is almost always false. Thus, QuickCheck spends most of its time generating test cases that it has to throw away.
+    </p>
+    <p>
+        One consequence was that I deleted <code>Cat10</code> and picked <code>Word8</code> as a larger universe.
+    </p>
+    <p>
+        I also realized that I could simplify the code a bit by postponing creation of a budget until the test actually needs it.
+    </p>
+    <p>
+        <pre>testProperty&nbsp;<span style="color:#a31515;">&quot;Monotonocity:&nbsp;Adding&nbsp;category&nbsp;to&nbsp;affordable&nbsp;bill&nbsp;never&nbsp;makes&nbsp;it&nbsp;unaffordable&quot;</span>&nbsp;$&nbsp;\
+&nbsp;&nbsp;(Positive&nbsp;totLim)
+&nbsp;&nbsp;(<span style="color:blue;">fmap</span>&nbsp;getPositive&nbsp;.&nbsp;Map.fromList&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;cls)
+&nbsp;&nbsp;(<span style="color:blue;">fmap</span>&nbsp;getItem&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;bill&nbsp;::&nbsp;Bill&nbsp;Word8)
+&nbsp;&nbsp;newCat
+&nbsp;&nbsp;(Positive&nbsp;lim)&nbsp;-&gt;
+&nbsp;&nbsp;withMaxSuccess&nbsp;10_000&nbsp;$
+&nbsp;&nbsp;<span style="color:green;">--&nbsp;Filter&nbsp;out&nbsp;the&nbsp;case&nbsp;where&nbsp;the&nbsp;new&nbsp;category&nbsp;is&nbsp;already&nbsp;present&nbsp;in&nbsp;the
+</span>&nbsp;&nbsp;<span style="color:green;">--&nbsp;budget,&nbsp;since&nbsp;that&nbsp;would&nbsp;not&nbsp;be&nbsp;a&nbsp;valid&nbsp;test&nbsp;of&nbsp;adding&nbsp;a&nbsp;NEW&nbsp;limit:
+</span>&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;(Map.member&nbsp;newCat&nbsp;cls)&nbsp;==&gt;
+&nbsp;&nbsp;<span style="color:blue;">let</span>&nbsp;<span style="color:green;">--&nbsp;Only&nbsp;keep&nbsp;those&nbsp;items&nbsp;that&nbsp;are&nbsp;already&nbsp;covered&nbsp;by&nbsp;the&nbsp;existing
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;budget&nbsp;categories.&nbsp;If&nbsp;these&nbsp;are&nbsp;already&nbsp;affordable,&nbsp;then&nbsp;adding&nbsp;a
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;new&nbsp;category&nbsp;limit&nbsp;should&nbsp;not&nbsp;make&nbsp;them&nbsp;unaffordable:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;existingCats&nbsp;=&nbsp;Set.fromList&nbsp;$&nbsp;Map.keys&nbsp;cls
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;isAlreadyCovered&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;.&nbsp;Set.<span style="color:blue;">null</span>&nbsp;.&nbsp;Set.intersection&nbsp;existingCats&nbsp;.&nbsp;itemCategories
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bill&#39;&nbsp;=&nbsp;<span style="color:blue;">filter</span>&nbsp;isAlreadyCovered&nbsp;bill
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;Now&nbsp;add&nbsp;the&nbsp;new&nbsp;category&nbsp;limit&nbsp;to&nbsp;the&nbsp;budget:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget&nbsp;=&nbsp;Budget&nbsp;totLim&nbsp;(Map.insert&nbsp;newCat&nbsp;lim&nbsp;cls)
+ 
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;actual&nbsp;=&nbsp;canAfford&nbsp;budget&nbsp;bill&#39;
+ 
+&nbsp;&nbsp;<span style="color:blue;">in</span>&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;budget:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;budget)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;bill:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;bill&#39;)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;(canAfford&nbsp;(Budget&nbsp;totLim&nbsp;cls)&nbsp;bill&#39;)&nbsp;||&nbsp;actual</pre>
+    </p>
+    <p>
+        This is only a minor tweak and doesn't solve the issue with needing 10,000 test cases to reliably produce a counterexample.
+    </p>
+    <h3 id="3ef150b0e69b4bab87d0f90249abeac0">
+        Third attempt <a href="#3ef150b0e69b4bab87d0f90249abeac0">#</a>
+    </h3>
+    <p>
+        Impressed by the observation that the predicate <code><span style="color:blue;">not</span>&nbsp;(Map.member&nbsp;newCat&nbsp;cls)</code> was mostly false, I got the idea that it would perhaps help if I could get rid of the implication operator <code>==&gt;</code> entirely. This is in general considered good QuickCheck practice, for reasons that should now be clear.
+    </p>
+    <p>
+        Easier said that done, though. The test <em>needs</em> a category that's not already in the budget. In a sense, we need a <a href="https://en.wikipedia.org/wiki/Partition_of_a_set">set partition</a>, but not just any partition: A partition that singles out one element from a larger set.
+    </p>
+    <p>
+        <img src="/content/binary/partion-of-set-by-isolating-on-element.png" alt="Set partition where one element has been isolated" width="200">
+    </p>
+    <p>
+        I could probably write a generator or combinator that did something like that, but it seemed a bit more awkward than you would think. Another precondition of the test is that the set of category limits is non-empty, so I couldn't just make a partition by picking one element from a non-empty set. That would make the set difference (i.e. the remaining categories) potentially empty. This seems to suggest that any such generator needs at least two distinct elements. If picking random values from the same set, you could draw the same element multiple times, from which it follows that any such generator would need to engage in some sort of predicate-based filtering. Most likely such an at-least-two-distinct-elements predicate would be easier to satisfy than the rule I'm trying to get rid of, but even so, this sounded less elegant than I would prefer. Still not constructive.
+    </p>
+    <p>
+        What would a constructive solution to this problem look like? We could take inspiration from how you can <a href="/2018/04/03/maybe-monoids">turn any semigroup into a monoid by adding a completely new element to the mix</a>.
+    </p>
+    <p>
+        <img src="/content/binary/constructive-isolation-of-single-element.png" alt="Union of a set and a singleton set into a set with the element from the singleton set naturally isolated." width="200">
+    </p>
+    <p>
+        You randomly draw a non-empty set from one set and then combine it with another set from which you pick the isolated element. This new set may be a singleton set, although it doesn't have to be.
+    </p>
+    <p>
+        This diagram effectively depicts a <a href="https://en.wikipedia.org/wiki/Tagged_union">sum type</a>, and while I could define a custom type for the purpose, why not use an existing type? What's the canonical type that adds a single element to any other set? Strictly speaking, that would be <code>Either ()</code>, but that's isomorphic to <code>Maybe</code>.
+    </p>
+    <p>
+        In this case it means generating categories from <code>Word8</code>, map both budget and bill to <code>Maybe Word8</code>, and use <code>Nothing</code> as the new category.
+    </p>
+    <p>
+        <pre>testProperty&nbsp;<span style="color:#a31515;">&quot;Monotonocity:&nbsp;Adding&nbsp;category&nbsp;to&nbsp;affordable&nbsp;bill&nbsp;never&nbsp;makes&nbsp;it&nbsp;unaffordable&quot;</span>&nbsp;$&nbsp;\
+&nbsp;&nbsp;(Positive&nbsp;totLim)
+&nbsp;&nbsp;(Map.mapKeys&nbsp;Just&nbsp;.&nbsp;<span style="color:blue;">fmap</span>&nbsp;getPositive&nbsp;.&nbsp;Map.fromList&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;cls)
+&nbsp;&nbsp;(<span style="color:blue;">fmap</span>&nbsp;getItem&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;bill&nbsp;::&nbsp;Bill&nbsp;(Maybe&nbsp;Word8))
+&nbsp;&nbsp;(Positive&nbsp;lim)&nbsp;-&gt;
+&nbsp;&nbsp;withMaxSuccess&nbsp;10_000&nbsp;$
+&nbsp;&nbsp;<span style="color:blue;">let</span>&nbsp;<span style="color:green;">--&nbsp;Only&nbsp;keep&nbsp;those&nbsp;items&nbsp;that&nbsp;are&nbsp;already&nbsp;covered&nbsp;by&nbsp;the&nbsp;existing
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;budget&nbsp;categories.&nbsp;If&nbsp;these&nbsp;are&nbsp;already&nbsp;affordable,&nbsp;then&nbsp;adding&nbsp;a
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;new&nbsp;category&nbsp;limit&nbsp;should&nbsp;not&nbsp;make&nbsp;them&nbsp;unaffordable:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;existingCats&nbsp;=&nbsp;Set.fromList&nbsp;$&nbsp;Map.keys&nbsp;cls
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;isAlreadyCovered&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;.&nbsp;Set.<span style="color:blue;">null</span>&nbsp;.&nbsp;Set.intersection&nbsp;existingCats&nbsp;.&nbsp;itemCategories
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bill&#39;&nbsp;=&nbsp;<span style="color:blue;">filter</span>&nbsp;isAlreadyCovered&nbsp;bill
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;Now&nbsp;add&nbsp;the&nbsp;new&nbsp;category&nbsp;limit&nbsp;to&nbsp;the&nbsp;budget:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget&nbsp;=&nbsp;Budget&nbsp;totLim&nbsp;(Map.insert&nbsp;Nothing&nbsp;lim&nbsp;cls)
+ 
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;actual&nbsp;=&nbsp;canAfford&nbsp;budget&nbsp;bill&#39;
+ 
+&nbsp;&nbsp;<span style="color:blue;">in</span>&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;budget:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;budget)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;bill:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;bill&#39;)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;(canAfford&nbsp;(Budget&nbsp;totLim&nbsp;&nbsp;cls)&nbsp;bill&#39;)&nbsp;||&nbsp;actual</pre>
+    </p>
+    <p>
+        Due to the view pattern, <code>cls</code> has the type <code>Map (Maybe Word8) Int</code>, while the type for the entire lambda expression (everything after <code>$&nbsp;\</code> ) is
+    </p>
+    <p>
+        <pre><span style="color:blue;">Positive</span>&nbsp;<span style="color:#2b91af;">Int</span>
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">NonEmptyList</span>&nbsp;(<span style="color:blue;">Word8</span>,&nbsp;<span style="color:blue;">Positive</span>&nbsp;<span style="color:#2b91af;">Int</span>)
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">NonEmptyList</span>&nbsp;(<span style="color:blue;">AnyItem</span>&nbsp;(<span style="color:#2b91af;">Maybe</span>&nbsp;<span style="color:blue;">Word8</span>))
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">Positive</span>&nbsp;<span style="color:#2b91af;">Int</span>
+<span style="color:blue;">-&gt;</span>&nbsp;<span style="color:blue;">Property</span></pre>
+    </p>
+    <p>
+        Notice that the <code>budget</code> is explicitly constructed by inserting the new category <code>Nothing</code> with some arbitrary limit <code>lim</code>. This elegantly obviates the need for the implication operator <code>==&gt;</code>. Unfortunately, it doesn't solve the problem. The <code>withMaxSuccess 10_000</code> combinator is still there, and it still typically takes several hundreds of test cases to identify a counterexample.
+    </p>
+    <h3 id="d466ddba51c040598bb40e2d94cafeac">
+        Fourth attempt <a href="#d466ddba51c040598bb40e2d94cafeac">#</a>
+    </h3>
+    <p>
+        It turns out that the real problem seems to be related to <code>totLim</code> being randomly generated. The assertion does take into account that the bill may have been unaffordable already under an 'original budget':
+    </p>
+    <p>
+        <pre><span style="color:blue;">not</span>&nbsp;(canAfford&nbsp;(Budget&nbsp;totLim&nbsp;&nbsp;cls)&nbsp;bill&#39;)&nbsp;||&nbsp;actual</pre>
+    </p>
+    <p>
+        This assertion may seem odd, but it's logically equivalent to
+    </p>
+    <p>
+        <pre><span style="color:blue;">if</span>&nbsp;<span style="color:blue;">not</span>&nbsp;(canAfford&nbsp;(Budget&nbsp;totLim&nbsp;&nbsp;cls)&nbsp;bill&#39;)&nbsp;<span style="color:blue;">then</span>&nbsp;True&nbsp;<span style="color:blue;">else</span>&nbsp;actual</pre>
+    </p>
+    <p>
+        This is really a consequence of the monotonicity property: If the bill was unaffordable under an 'old' budget, it may or may not become affordable if we add a category. In other words, in that case, <code>actual</code> may be both <code>False</code> or <code>True</code>, so we have no opinion in that case. Only if the bill was already affordable with the 'original' budget do we expect that it stays affordable.
+    </p>
+    <p>
+        Measuring with <a href="https://hackage-content.haskell.org/package/QuickCheck/docs/Test-QuickCheck.html#v:classify">classify</a> and <a href="https://hackage-content.haskell.org/package/QuickCheck/docs/Test-QuickCheck.html#v:tabulate">tabulate</a> it turns out that more than 95% of the bills exceed <code>totLim</code>, and so fall in the first 'bucket' of bills that were never affordable to begin with.
+    </p>
+    <p>
+        The reason for this lies in how test data is being generated. By default, QuickCheck starts with a small <code>size</code> which grows as more and more test cases are generated. As a single number, <code>totLim</code> increases linearly with <code>size</code>. The same is true for both <code>itemCost</code> and <code>itemCount</code> for each item. The complete cost for an item, however, is <code>itemCost</code> times <code>itemCount</code>, which means that the cost of even a single-item bill grows by the square of <code>size</code>. Bills containing multiple items only exacerbate this effect.
+    </p>
+    <p>
+        I don't much like the solution, because it seems to pull in the direction of 'examples on steroids', but rather than relying on a chance combination of budget and bill, we have to take a more constructive approach.
+    </p>
+    <p>
+        <pre>testProperty&nbsp;<span style="color:#a31515;">&quot;Monotonocity:&nbsp;Adding&nbsp;category&nbsp;to&nbsp;affordable&nbsp;bill&nbsp;never&nbsp;makes&nbsp;it&nbsp;unaffordable&quot;</span>&nbsp;$&nbsp;\
+&nbsp;&nbsp;(<span style="color:blue;">fmap</span>&nbsp;getItem&nbsp;.&nbsp;getNonEmpty&nbsp;-&gt;&nbsp;bill&nbsp;::&nbsp;Bill&nbsp;(Maybe&nbsp;Word8))
+&nbsp;&nbsp;(Positive&nbsp;lim)&nbsp;-&gt;
+&nbsp;&nbsp;<span style="color:blue;">let</span>&nbsp;<span style="color:green;">--&nbsp;Only&nbsp;keep&nbsp;those&nbsp;items&nbsp;that&nbsp;are&nbsp;already&nbsp;covered&nbsp;by&nbsp;the&nbsp;existing
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;budget&nbsp;categories,&nbsp;except&nbsp;Nothing,&nbsp;which&nbsp;is&nbsp;going&nbsp;to&nbsp;be&nbsp;the&nbsp;new
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;category.
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;If&nbsp;these&nbsp;items&nbsp;are&nbsp;already&nbsp;affordable,&nbsp;then&nbsp;adding&nbsp;a&nbsp;&nbsp;new&nbsp;category
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;limit&nbsp;should&nbsp;not&nbsp;make&nbsp;them&nbsp;unaffordable.
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;This&nbsp;step&nbsp;most&nbsp;importantly&nbsp;removes&nbsp;any&nbsp;items&nbsp;that&nbsp;are&nbsp;ONLY&nbsp;in&nbsp;the
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;new&nbsp;category,&nbsp;because&nbsp;those&nbsp;items&nbsp;could&nbsp;become&nbsp;unaffordable&nbsp;if&nbsp;the
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;new&nbsp;category&nbsp;limit&nbsp;is&nbsp;too&nbsp;low.
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;existingCats&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Set.delete&nbsp;Nothing&nbsp;$&nbsp;Set.unions&nbsp;$&nbsp;<span style="color:blue;">fmap</span>&nbsp;itemCategories&nbsp;bill
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;isAlreadyCovered&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">not</span>&nbsp;.&nbsp;Set.<span style="color:blue;">null</span>&nbsp;.&nbsp;Set.intersection&nbsp;existingCats&nbsp;.&nbsp;itemCategories
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;bill&#39;&nbsp;=&nbsp;<span style="color:blue;">filter</span>&nbsp;isAlreadyCovered&nbsp;bill
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;Now&nbsp;construct&nbsp;the&nbsp;first&nbsp;budget&nbsp;so&nbsp;that&nbsp;the&nbsp;bill&nbsp;is&nbsp;affordable:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;categoryCosts&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Map.delete&nbsp;Nothing&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">foldr</span>&nbsp;(Map.insert&nbsp;&lt;*&gt;&nbsp;(`categoryCost`&nbsp;bill&#39;))&nbsp;mempty&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Set.unions&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">fmap</span>&nbsp;itemCategories&nbsp;bill&#39;
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget1&nbsp;=&nbsp;Budget&nbsp;(billCost&nbsp;bill&#39;)&nbsp;categoryCosts
+ 
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:green;">--&nbsp;Now&nbsp;add&nbsp;the&nbsp;new&nbsp;category&nbsp;limit&nbsp;to&nbsp;the&nbsp;budget:
+</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget2&nbsp;=
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget1&nbsp;{
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;categoryLimits&nbsp;=&nbsp;Map.insert&nbsp;Nothing&nbsp;lim&nbsp;(categoryLimits&nbsp;budget1)
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;}
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;actual&nbsp;=&nbsp;canAfford&nbsp;budget2&nbsp;bill&#39;
+ 
+&nbsp;&nbsp;<span style="color:blue;">in</span>&nbsp;canAfford&nbsp;budget1&nbsp;bill&#39;&nbsp;==&gt;
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;budget:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;budget2)&nbsp;$
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;counterexample&nbsp;(<span style="color:#a31515;">&quot;Modified&nbsp;bill:&nbsp;&quot;</span>&nbsp;++&nbsp;<span style="color:blue;">show</span>&nbsp;bill&#39;)
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;actual</pre>
+    </p>
+    <p>
+        As you can see, much more apologizing in the form of comments were necessary. On the positive side, we no longer need to run 10,000 test cases in order to find a counterexample, because <code>budget1</code> is constructed in such a way that <code>bill'</code> is always affordable.
+    </p>
+    <h3 id="c00102fe2bf84ca488b82a7d4e69dcb4">
+        Implementation <a href="#c00102fe2bf84ca488b82a7d4e69dcb4">#</a>
+    </h3>
+    <p>
+        This is the simplest implementation I could think of that passes all tests:
+    </p>
+    <p>
+        <pre>canAfford&nbsp;budget&nbsp;bill&nbsp;=
+&nbsp;&nbsp;billCost&nbsp;bill&nbsp;&lt;=&nbsp;totalLimit&nbsp;budget&nbsp;&amp;&amp;
+&nbsp;&nbsp;(<span style="color:blue;">null</span>&nbsp;(categoryLimits&nbsp;budget)&nbsp;||
+&nbsp;&nbsp;&nbsp;<span style="color:blue;">any</span>
+&nbsp;&nbsp;&nbsp;&nbsp;(\(cat,&nbsp;lim)&nbsp;-&gt;&nbsp;categoryCost&nbsp;cat&nbsp;bill&nbsp;&lt;=&nbsp;lim)
+&nbsp;&nbsp;&nbsp;&nbsp;(Map.toList&nbsp;$&nbsp;categoryLimits&nbsp;budget))</pre>
+    </p>
+    <p>
+        This is, of course, still not the correct implementation, but we can finally move on to another property.
+    </p>
+    <h3 id="c10e0711a013431197e55d56cc4764b0">
+        Conclusion <a href="#c10e0711a013431197e55d56cc4764b0">#</a>
+    </h3>
+    <p>
+        This monotonicity property sounded better on paper than it turned out. Some interesting lessons presented themselves along the way. One was the notion of using a sum type to isolate a value from all other generated test data. Another was that QuickCheck's features for tabulation and coverage are useful.
+    </p>
+    <p>
+        Of all the properties I added, this was the most difficult to get right. The next one isn't quite as complicated.
+    </p>
+    <p>
+        <strong>Next:</strong> QuickCheck property: Valid assignment.
+    </p>
+</div>
