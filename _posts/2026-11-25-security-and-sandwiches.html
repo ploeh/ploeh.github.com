@@ -1,0 +1,271 @@
+---
+layout: post
+title: "Security and sandwiches"
+description: "How to maintain sandwich architecture when fetching permissions."
+date: 2026-11-25 16:36 UTC
+tags: [Architecture, Design Patterns, Functional Programming, Python]
+image: "/content/binary/optimizing-command-choice-for-common-scenario.png"
+image_alt: "A fat arrow pointing to foo, with two much smaller arrows branching off pointing to bar."
+---
+{% include JB/setup %}
+
+<div id="post">
+    <p>
+        <em>{{ page.description }}</em>
+    </p>
+    <p>
+        Ever since I first started talking about <a href="/2020/03/02/impureim-sandwich">Impueriem Sandwiches</a>, and later <a href="/2025/01/13/recawr-sandwich">Recawr Sandwiches</a>, the most common question is: <em>What if I need to fetch some data, make a decision based on that data, and so on?</em>
+    </p>
+    <p>
+        I've already responded to such questions a few times:
+    </p>
+    <ul>
+        <li><a href="/2022/02/14/a-conditional-sandwich-example">A conditional sandwich example</a></li>
+        <li><a href="/2025/04/28/song-recommendations-as-an-impureim-sandwich">Song recommendations as an Impureim Sandwich</a></li>
+    </ul>
+    <p>
+        As I have also stated, the problem with selling this design pattern is exactly that it's not a general-purpose architecture. No design pattern is. I am, therefore, always happy when I receive particular questions about it, because I believe that the more examples I give, the easier it is to see the value.
+    </p>
+    <h3 id="9b739ce5469140c48d7e6e9ef0b88c11">
+        A letter from a reader <a href="#9b739ce5469140c48d7e6e9ef0b88c11">#</a>
+    </h3>
+    <p>
+        <a href="https://github.com/samfrances">Sam Frances</a> recently wrote to me:
+    </p>
+    <blockquote>
+        <p>
+            "Lets [sic] say you have a pure function like the following:
+        </p>
+        <p>
+            <pre><span style="color:blue;">def</span>&nbsp;<span style="color:#2b91af;">choose_command</span>(config,&nbsp;permissions):
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">if</span>&nbsp;<span style="color:#a31515;">&quot;my_feature_flag&quot;</span>&nbsp;in&nbsp;config&nbsp;and&nbsp;<span style="color:#a31515;">&quot;my_perm&quot;</span>&nbsp;in&nbsp;permissions:
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;FooCommand()
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;BarCommand()</pre>
+        </p>
+        <p>
+            "This is nice and pure, easily testable etc. My real example is more complex, of course, but I'm not free to share that.
+        </p>
+        <p>
+            "I'm envisaging a impureim sandwich:
+        </p>
+        <p>
+            <pre><span style="color:green;">#&nbsp;config&nbsp;already&nbsp;in&nbsp;scope</span>
+permissions&nbsp;=&nbsp;fetch_permissions()&nbsp;&nbsp;<span style="color:green;">#&nbsp;impure</span>
+command&nbsp;=&nbsp;choose_command(config,&nbsp;permissions)&nbsp;&nbsp;<span style="color:green;">#&nbsp;pure</span>
+command.execute()&nbsp;&nbsp;<span style="color:green;">#&nbsp;impure</span></pre>
+        </p>
+        <p>
+            "However, you can probably already see an inefficiency there. Say permissions requires a network call, which you don't want to make unless needed. I.e. if the feature flag isnt there, you didn't need to fetch permissions. But if you fetch permissions from within choose_command(), you lose functionality purity, have to mock to test it, etc.
+        </p>
+        <p>
+            <pre><span style="color:blue;">def</span>&nbsp;<span style="color:#2b91af;">choose_command</span>(config):
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">if</span>&nbsp;<span style="color:#a31515;">&quot;my_feature_flag&quot;</span>&nbsp;in&nbsp;config&nbsp;and&nbsp;<span style="color:#a31515;">&quot;my_perm&quot;</span>&nbsp;in&nbsp;fetch_permissions():
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;FooCommand()
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;BarCommand()</pre>
+        </p>
+        <p>
+            "Is there a functional way to address cases like this? Or do we just swallow a slight inefficiency in return for functional purity?"
+        </p>
+    </blockquote>
+    <p>
+        The short answer is that the easiest solution is indeed to swallow a slight inefficiency, but I still find it important to elaborate.
+    </p>
+    <h3 id="5f06b5ec3ef24c24b7e0d38036f4fd06">
+        Optimize for the common path <a href="#5f06b5ec3ef24c24b7e0d38036f4fd06">#</a>
+    </h3>
+    <p>
+        Software architecture is often a question of trade-offs. Lose something to gain something. I'm often ready to sacrifice small inefficiencies if I can thereby keep things simpler. A good rule of thumb is to optimize for the common scenario. I have previously <a href="/2022/12/12/when-do-tests-fail">discussed this in relation to test failures</a>. I think a similar mindset is often useful when it comes to discussions about Recawr Sandwiches.
+    </p>
+    <p>
+        People are often, like Sam Frances, concerned about making a network call if there's a risk that the data goes unused. This may be a rational concern, and is certainly worth considering. When, however, analyzing a situation like this one, you should also ask additional questions: How expensive is the network call? How likely is it that the call is wasted? Can the result be cached? What consequences are associated with a wasted network call?
+    </p>
+    <p>
+        Such questions may have varied answers. Consider, for example, the consequences. In the above example, calling <code>fetch_permissions</code> imply a network roundtrip to retrieve a set of permissions. What are the consequences of calling <code>fetch_permissions</code> if we don't need the permissions because the feature flag is off?
+    </p>
+    <p>
+        Is the problem that it takes a long time, and we are concerned that if we make the user wait too long, he or she will abandon our system in favour of a competitor? Or are we worried that we waste server resources?
+    </p>
+    <p>
+        The solution we arrive at relate to answers to such questions. If we assume, as I hope is most realistic, that the <code>fetch_permissions</code> call itself is fairly inexpensive, the concern may be mostly related to wasted server resources. If so, however, analyze how much that waste amounts to. Particularly when it comes to feature flags, there ought to be two outcomes:
+    </p>
+    <ul>
+        <li>
+            Either the feature becomes permanent, in which case we can eventually remove the feature-flag check altogether. This then implies that the <a href="/2011/07/28/CompositionRoot">Composition Root</a> needs to call <code>fetch_permissions</code> unconditionally. In this outcome, there are no wasted network calls.
+        </li>
+        <li>
+            The other alternative is that after a period of testing, the feature is turned off again. In that case, the associated code should be deleted. If the call to <code>fetch_permissions</code> was contingent on the flag, that call can be deleted too.
+        </li>
+    </ul>
+    <p>
+        In both cases, the potential inefficiency is temporary.
+    </p>
+    <p>
+        This analysis may, however, be disingeneous. After all, Sam Frances' example code is a stand-in for something more complicated. Perhaps it's not even related to feature flags. In a more general case, the inefficiency may be permanent: If you choose to always make a network call, even in the cases where you don't need to, you waste some compute and network resources. The question remains: Can you live with such 'waste'? As I discussed in <a href="/2025/04/28/song-recommendations-as-an-impureim-sandwich">Song recommendations as an Impureim Sandwich</a>, it may be more efficient to add an extra server, or an extra network card, than to make the architecture more efficient.
+    </p>
+    <p>
+        <img src="/content/binary/optimizing-command-choice-for-common-scenario.png" alt="A fat arrow pointing to foo, with two much smaller arrows branching off pointing to bar.">
+    </p>
+    <p>
+        In many cases, if the common scenario (e.g. when the feature flag is raised <em>and</em> the permission is granted) dominates the alternatives (when you may perform the network operation in vain), then it makes sense to accept the slight inefficiency.
+    </p>
+    <h3 id="6d48019814d34359b19f423a898fde9b">
+        Caching <a href="#6d48019814d34359b19f423a898fde9b">#</a>
+    </h3>
+    <p>
+        Another way to deal with an apparent inefficiency related to making a network call is to decrease its cost. Can you cache the data? If so, it may not matter that you call <code>fetch_permissions</code> in vain, because it's essentially only a memory lookup.
+    </p>
+    <p>
+        It's often surprising what you can cache, particularly if you adopt an eventual-consistency mindset. Even so, you may think: <em>Surely, when it comes to security, caching is unsafe</em>.
+    </p>
+    <p>
+        You'll be surprised. Most IT security infrastructure relies on caching. <a href="https://en.wikipedia.org/wiki/X.509">X.509</a> certificates come with an expiry date, until which they are considered valid. In order to deal with certificates that shouldn't have been issued, there's typically also a certificate revocation list that you're supposed to consult, but many don't do that, or at the very least cache the list. There's a reason why various institutions are working on making domain certificates more ephemeral.
+    </p>
+    <p>
+        If you use <a href="https://en.wikipedia.org/wiki/OAuth">OAuth</a>, <em>claims</em> about the security actor are embedded in security tokens. Systems use those claims to make security decisions. How long does an OAuth token live? Usually the lifetime is measured in minutes, and may be as much as an hour.
+    </p>
+    <p>
+        Back when I worked with <a href="https://en.wikipedia.org/wiki/WS-Federation">WS-Federation</a> and <a href="https://en.wikipedia.org/wiki/SAML">SAML</a> it was the same story.
+    </p>
+    <p>
+        And back when I worked as an IT pro and sysadmin with an international Windows network, I learned that <a href="https://en.wikipedia.org/wiki/Kerberos_(protocol)">Kerberos</a> worked essentially the same: All your group memberships would be attached to a security token issued to your session when you logged into Windows. This was nothing but an array of GUIDs, and it would last until you logged out. If a sysadmin made changes to your group memberships, they wouldn't take effect until you logged out and in again. This included membership revocation.
+    </p>
+    <p>
+        This all sounds dangerous, you may think. After all, if you discover that a user is misusing privileges, you can't immediately revoke them. As I understand it, this is a calculated risk in the design, and reflects what I meant with an eventual-consistency mindset. Instead of 'right now', you may have discovered the user's abuse an hour later. In the end, exactly <em>when</em> events happen is random.
+    </p>
+    <p>
+        This all does sugest, however, that you can aggresively cache credentials. Sam Frances doesn't quite write what <code>fetch_permissions</code> does, but I can only imagine two scenarios.
+    </p>
+    <ul>
+        <li>
+            If <code>fetch_permissions</code> retrieves group memmberships or claims related to role-based security, you may already have those as part of a Kerberos, SAML, or OAuth token. In this case, no network hop is involved.
+        </li>
+        <li>
+            Alternatively, <code>fetch_permissions</code> may query for permissions on a particular resource; that is, some Access Control List (ACL) is involved. Again, you may consider how often such ACLs change. If they only change infrequently, then caching may be appropriate.
+        </li>
+    </ul>
+    <p>
+        In the latter case, for a sufficiently small system, all ACLs might actually fit in RAM, in which case you might consider just loading all of them and refreshing the cache periodically.
+    </p>
+    <p>
+        As usual, when caching is involved, you need to consider how to deal with systems running on more than one server.
+    </p>
+    <p>
+        I always consider caching an advanced optional architecture that I'd do much to avoid. The good thing about it, though, is that it's a <a href="https://en.wikipedia.org/wiki/Cross-cutting_concern">cross-cutting concern</a>, so you can retrofit it into an existing system with only moderate effort.
+    </p>
+    <h3 id="7bcb2661370945d4ab353d6cc1d440b1">
+        Combinators <a href="#7bcb2661370945d4ab353d6cc1d440b1">#</a>
+    </h3>
+    <p>
+        Another option is to surface the decision to make the network call in such a way that you can make the call conditional in the Composition Root. Although 'we' frown upon introducing branching or looping constructs into the Composition Root, we can sometimes hide them behind a 'combinator'. My article <a href="/2019/12/02/refactoring-registration-flow-to-functional-architecture">Refactoring registration flow to functional architecture</a> has many examples of those. In the present <code>choose_command</code> example, the combinator is less compelling, but I'll cover it for completeness.
+    </p>
+    <p>
+        Image refactoring <code>choose_command</code> so that the first conditional is promoted to a separate function:
+    </p>
+    <p>
+        <pre><span style="color:blue;">def</span>&nbsp;<span style="color:#2b91af;">has_feature</span>(config):
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;<span style="color:#a31515;">&quot;my_feature_flag&quot;</span>&nbsp;in&nbsp;config
+ 
+ 
+<span style="color:blue;">def</span>&nbsp;<span style="color:#2b91af;">choose_command</span>(config,&nbsp;permissions):
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">if</span>&nbsp;has_feature(config)&nbsp;and&nbsp;<span style="color:#a31515;">&quot;my_perm&quot;</span>&nbsp;in&nbsp;permissions:
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;FooCommand()
+&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:blue;">return</span>&nbsp;BarCommand()</pre>
+    </p>
+    <p>
+        This means that the Composition Root can now make the call conditional on that function:
+    </p>
+    <p>
+        <pre><span style="color:green;">#&nbsp;config&nbsp;already&nbsp;in&nbsp;scope</span>
+permissions&nbsp;=&nbsp;<span style="color:blue;">await</span>&nbsp;fetch_permissions()&nbsp;<span style="color:blue;">if</span>&nbsp;has_feature(config)&nbsp;<span style="color:blue;">else</span>&nbsp;<span style="color:#2b91af;">set</span>()&nbsp;&nbsp;<span style="color:green;">#&nbsp;impure</span>
+command&nbsp;=&nbsp;choose_command(config,&nbsp;permissions)&nbsp;&nbsp;<span style="color:green;">#&nbsp;pure</span>
+command.execute()&nbsp;&nbsp;<span style="color:green;">#&nbsp;impure</span></pre>
+    </p>
+    <p>
+        Of course this introduces branching into the Composition Root. Is this permitted?
+    </p>
+    <p>
+        In software architecture, there are no hard rules, so whether this should be considered legal is always up for debate. That said, if you wish to use <a href="/2020/04/13/curb-code-rot-with-thresholds">thresholds</a> as heuristics, some limit values work better than others. Just like <a href="/2023/01/23/agilean">the correct number of compiler warnings is zero</a>, the most appropriate boundary value for <a href="/2019/12/09/put-cyclomatic-complexity-to-good-use">cyclomatic complexity</a> in the Composition Root is <em>1</em> (the lowest possible number). This may seem unnecessarily strict and ideal, but is really based on pragmatism: If you allow any other cutoff, then why not one more? If you allow cyclomatic complexity of 2, then why not 3? If 3, why not 4? At least 1, being the minimum, comes with a mathematical property in its defence.
+    </p>
+    <p>
+        If we adopt this attitude, then the above Composition Root with an <code>if</code>/<code>else</code> expression is illegal. Can we fix it somehow?
+    </p>
+    <p>
+        This is where my knowledge of <a href="https://www.python.org/">Python</a> is too shallow, so I ported the example to <a href="https://www.haskell.org/">Haskell</a>, which I still use as the gold standard for <a href="/2018/11/19/functional-architecture-a-definition">functional architecture</a>.
+    </p>
+    <p>
+        <pre>permissions&nbsp;&lt;-&nbsp;<span style="color:blue;">if</span>&nbsp;hasFeature&nbsp;config&nbsp;<span style="color:blue;">then</span>&nbsp;fetchPermissions&nbsp;<span style="color:blue;">else</span>&nbsp;pure&nbsp;Set.empty&nbsp;<span style="color:green;">--&nbsp;impure</span>
+<span style="color:blue;">let</span>&nbsp;command&nbsp;=&nbsp;chooseCommand&nbsp;config&nbsp;permissions&nbsp;<span style="color:green;">--&nbsp;pure</span>
+execute&nbsp;command&nbsp;<span style="color:green;">--&nbsp;impure</span></pre>
+    </p>
+    <p>
+        This, at first glance, is no improvement. Like the Python example, this Composition Root has a cyclomatic complexity of 2. Is there some combinator that enables us to hide the complexity? Yes, we can use the <a href="https://hackage-content.haskell.org/package/base/docs/Data-Bool.html#v:bool">bool</a> case analysis:
+    </p>
+    <p>
+        <pre>permissions&nbsp;&lt;-&nbsp;bool&nbsp;(pure&nbsp;Set.empty)&nbsp;fetchPermissions&nbsp;(hasFeature&nbsp;config)&nbsp;<span style="color:green;">--&nbsp;impure</span>
+<span style="color:blue;">let</span>&nbsp;command&nbsp;=&nbsp;chooseCommand&nbsp;config&nbsp;permissions&nbsp;<span style="color:green;">--&nbsp;pure</span>
+execute&nbsp;command&nbsp;<span style="color:green;">--&nbsp;impure</span></pre>
+    </p>
+    <p>
+        You may think of <code>bool</code> as nothing but a glorified <a href="https://en.wikipedia.org/wiki/Ternary_conditional_operator">ternary conditional operator</a>, and that this is really cheating. I am sympathetic to such an objection. It does, however, formally reduce the cyclomatic complexity to 1, per the above discussion.
+    </p>
+    <p>
+        I'm not aware that Python (or my other go-to languages <a href="https://fsharp.org/">F#</a> and C#, for that matter) comes with an equivalent <code>bool</code> function in its base library. Even so, you could always add it yourself (and cover it with unit tests). If you don't like the name <code>bool</code>, you may find inspiration in the knowledge that this function is the <a href="/2019/05/06/boolean-catamorphism">Boolean catamorphism</a>. Perhaps names like <code>cata_bool</code> or <code>fold_bool</code> work better for you?
+    </p>
+    <p>
+        <pre><span style="color:green;">#&nbsp;config&nbsp;already&nbsp;in&nbsp;scope</span>
+permissions&nbsp;=&nbsp;<span style="color:blue;">await</span>&nbsp;fold_bool(has_feature(config),&nbsp;fetch_permissions,&nbsp;<span style="color:#2b91af;">set</span>())&nbsp;&nbsp;<span style="color:green;">#&nbsp;impure</span>
+command&nbsp;=&nbsp;choose_command(config,&nbsp;permissions)&nbsp;&nbsp;<span style="color:green;">#&nbsp;pure</span>
+command.execute()&nbsp;&nbsp;<span style="color:green;">#&nbsp;impure</span></pre>
+    </p>
+    <p>
+        This is possible in Python, too, but less elegant. This is not a recommendation; only an exploration of options.
+    </p>
+    <h3 id="95137d41bd984dcd8f3182ca3a812cf5">
+        Relationship with algorithm analysis <a href="#95137d41bd984dcd8f3182ca3a812cf5">#</a>
+    </h3>
+    <p>
+        The concern behind most questions related to the Sandwich patterns is one of efficiency. It seems wrong to make a network call (or other expensive calculation) if you don't need it. This is a reasonable concern, but first, the usual caveats apply: If you are concerned about perfomance, measure. Only address the inefficiency if you can measure a problem. I'm sure I don't need to quote <a href="https://en.wikipedia.org/wiki/Donald_Knuth">Knuth</a> here.
+    </p>
+    <p>
+        Assume that you have already measured the size of the problem, and it turns out that it is, in fact, one that should be addressed. My point about optimizing for the common path relates to algorithmic analysis of <em>expected</em> versus <em>worst-case</em> running time. If you can live with a few outliers, then opting for a good expected running time is the better solution. Only solve the problem if the expected running time is bad, or you can't live with the outliers.
+    </p>
+    <p>
+        Bringing caching into the mix is reminiscent of <a href="https://en.wikipedia.org/wiki/Amortized_analysis">ammortized analysis</a>. Every cache miss has a high cost, which is then ammortized over several cache hits. The more cache hits, the better the ammortization.
+    </p>
+    <h3 id="6d3ebd39c93c45f99008ee64770acbb6">
+        Conclusion <a href="#6d3ebd39c93c45f99008ee64770acbb6">#</a>
+    </h3>
+    <p>
+        A design pattern is never universal. It's
+    </p>
+    <blockquote>
+        <p>
+            "a solution to a problem in a context."
+        </p>
+        <footer><cite><a href="/ref/dp">Design Patterns</a></cite>, Erich Gamma et al, Addison-Wesley, 1994, p. 3</footer>
+    </blockquote>
+    <p>
+        Even so, a common question that arises from the Sandwich patterns is how to deal with conditional data fetches. The answer often lies in challenging the underlying assumption. Such questions usually imply that it's important that you only make a secondary query once you have the result of the first query.
+    </p>
+    <p>
+        Suprisingly often it proves fruitful to examine that assumption. Once you start taking into consideration the actual cost of making the second query, it may turn out that it's not worth the trouble trying to avoid it. Particularly if algorithmic analysis shows that the expected or ammortized cost is low.
+    </p>
+    <p>
+        This article is an example of such analysis. It demonstrates that simplification may be found if you combine analytical and pragmatic thinking.
+    </p>
+    <p>
+        As I have previously asserted,
+    </p>
+    <blockquote>
+        <p>
+            "a surprisingly large proportion of problems can be rephrased and organised in such a way that the impureim sandwich architecture applies. Actually, I surmise that most problems can be addressed in that way."
+        </p>
+        <footer><cite><a href="/2022/02/14/a-conditional-sandwich-example">A conditional sandwich example</a></cite>, me, 2022</footer>
+    </blockquote>
+    <p>
+        The problem is that so far, I see no way to <em>prove</em> that conjecture. Instead, I attempt to argue it case-by-case, because my own experience is that the pattern is much more applicable than people realize. This article, then, is one such argument.
+    </p>
+    <p>
+        I welcome further examples, should you have some.
+    </p>
+</div>
